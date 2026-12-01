@@ -1,0 +1,95 @@
+python3 - <<'PY'
+import requests
+
+url = "https://api.citybik.es/gbfs/2/bicing/station_status.json"
+respuesta = requests.get(url, timeout=20)
+respuesta.raise_for_status()
+datos = respuesta.json()
+
+# el cambio que ice en esta parte es importante, no dejaba ver el resultado si no ponía "data" porque el stations estaba dentro de una variable y no se podía utilizar por eso. Yo no se si exista otra forma pero me funciona 
+eventos = datos.get("data", {}).get("stations", [])
+
+print("HTTP:", respuesta.status_code)
+print("Estaciones:", len(eventos))
+
+for e in eventos[:5]:
+    registro = {
+        "station_id": e.get("station_id"),
+        "num_bikes_available": e.get("num_bikes_available"),
+        "num_docks_available": e.get("num_docks_available"),
+        "last_reported": e.get("last_reported"),
+    }
+    print(registro)
+PY
+
+
+----------------------------------------------------------------
+
+# código que no me funciono
+
+import json
+import os
+import requests
+from kafka import KafkaProducer
+
+URL = "https://api.citybik.es/gbfs/2/bicing/station_status.json"
+BROKER = os.getenv("KAFKA_BOOTSTRAP_HOST", "localhost:9092")
+TOPICO = os.getenv("KAFKA_TOPIC", "bicicletas_bicing")
+
+
+def main():
+    respuesta = requests.get(URL, timeout=20)
+    respuesta.raise_for_status()
+    datos = respuesta.json()
+
+    eventos = datos.get("data", {}).get("stations", [])
+    print("Estaciones obtenidas desde GBFS:", len(eventos))
+
+    productor = KafkaProducer(
+        bootstrap_servers=BROKER,
+        key_serializer=lambda clave: str(clave).encode("utf-8"),
+        value_serializer=lambda valor: json.dumps(
+            valor, ensure_ascii=False
+        ).encode("utf-8"),
+        acks="all",
+    )
+
+    publicados = 0
+    try:
+        for item in eventos:
+            station_id = item.get("station_id")
+            num_bikes_available = item.get("num_bikes_available")
+            num_docks_available = item.get("num_docks_available")
+            last_reported = item.get("last_reported")
+
+            if station_id is None or num_bikes_available is None or num_docks_available is None:
+                continue
+
+            registro = {
+                "station_id": str(station_id),
+                "num_bikes_available": int(num_bikes_available),
+                "num_docks_available": int(num_docks_available),
+                "last_reported": int(last_reported) if last_reported is not None else None,
+            }
+
+            confirmacion = productor.send(
+                TOPICO, key=registro["station_id"], value=registro
+            ).get(timeout=20)
+
+            publicados += 1
+            print(
+                "Publicado:", registro["station_id"],
+                "| bicis=", registro["num_bikes_available"],
+                "| espacios=", registro["num_docks_available"],
+                "| particion=", confirmacion.partition,
+                "| offset=", confirmacion.offset,
+            )
+    finally:
+        productor.flush()
+        productor.close()
+
+    print("Publicación finalizada. Total:", publicados)
+
+
+if __name__ == "__main__":
+    main()
